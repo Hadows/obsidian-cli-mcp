@@ -46,8 +46,7 @@ start):
 With an earlier version: `/plugin marketplace add Hadows/obsidian-cli-mcp`, then
 `/plugin install obsidian-cli-mcp@obsidian-cli-mcp`.
 
-Tried from the shell, with `claude plugin install obsidian-cli-mcp --marketplace <path>` (Claude Code 2.1.357) on a
-local copy of this folder, not with an install from GitHub.
+Tried from the shell with `claude plugin install`, from GitHub and from a local copy (Claude Code 2.1.357).
 
 ### Other MCP clients
 
