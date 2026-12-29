@@ -55,7 +55,7 @@ return {version: require("electron").ipcRenderer.sendSync("version"),
 TEMPLATES["stat"] = r"""
 const f = app.vault.getAbstractFileByPath(A.path);
 const exists = await app.vault.adapter.exists(A.path);
-return {exists, kind: f ? (f.children ? "folder" : "file") : null, trash: trashOption()};
+return {exists, kind: f ? (f.children ? "folder" : "file") : null};
 """
 
 TEMPLATES["resolve"] = r"""
@@ -140,8 +140,12 @@ return null;
 """
 
 TEMPLATES["trash"] = r"""
-await app.vault.trash(node(A.path), trashOption() === "system");
-return null;
+const target = node(A.path);
+// The two calls that app.vault.trash(target, true) makes: it falls back to .trash without saying so, and the
+// caller must know where the file went. A setting of permanent deletion ends in .trash too.
+if (trashOption() === "system" && await app.vault.adapter.trashSystem(target.path)) return "system";
+await app.vault.adapter.trashLocal(target.path);
+return "local";
 """
 
 TEMPLATES["embeds_off"] = r"""

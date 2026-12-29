@@ -62,6 +62,9 @@ class FakeObsidian:
         self.tabs = {}           # path -> ids of the tabs that show it
         self.unseen = 0          # checks before a file written on disk is known to the app
         self.theme = "dark"      # what the app shows
+        self.trash_option = "local"   # the vault setting: "local", "system" or "none" (permanent)
+        self.system_bin_works = True
+        self.trashed = {}             # path -> "local" (.trash) or "system" (the bin of the system)
         self.focus = FakeFocus()
         self.watched = []        # (what, was the focus watched) for every start and command
 
@@ -113,7 +116,9 @@ class FakeObsidian:
         return "Appended\n"
 
     def cmd_delete(self, options, flags):
+        # As the app (1.16.2): without `permanent` it calls vault.trash(file, true), whatever the setting says.
         del self.files[options["path"]]
+        self.trashed[options["path"]] = "system" if self.system_bin_works else "local"
         return "Moved to trash\n"
 
     def cmd_move(self, options, flags):
@@ -214,7 +219,7 @@ class FakeObsidian:
             self.unseen, on_disk = self.unseen - 1, False
         kind = "file" if path in self.files or on_disk else "folder" if path in self.folders_of() else None
         exists = kind is not None or path.lower() in {p.lower() for p in self.files}
-        return {"exists": exists, "kind": kind, "trash": "local"}
+        return {"exists": exists, "kind": kind}
 
     def js_resolve(self, args):
         return self.resolve.get(args["name"], [])
@@ -252,6 +257,9 @@ class FakeObsidian:
         src = args["path"]
         for path in [p for p in self.files if p == src or p.startswith(src + "/")]:
             del self.files[path]
+        where = "system" if self.trash_option == "system" and self.system_bin_works else "local"
+        self.trashed[src] = where
+        return where
 
     def js_embeds_off(self, args):
         return OFF in self.files[args["path"]]

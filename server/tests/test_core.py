@@ -325,6 +325,21 @@ class Operations(Case):
         self.assertEqual(fake.files, {})
         self.assertFalse(any("permanent" in call for call in fake.calls))
 
+    def test_a_file_and_a_folder_go_where_the_setting_says(self):
+        for setting, where, said in (("local", "local", "vault .trash"), ("system", "system", "system"),
+                                     ("none", "local", "vault .trash")):
+            with self.subTest(setting=setting):
+                vault, fake = self.vault({"Notes/a.md": "a", "Old/b.md": "b"})
+                fake.trash_option = setting
+                for path in ("Notes/a.md", "Old"):
+                    self.assertEqual(vault.trash(path), {"path": path, "trash": said})
+                self.assertEqual(fake.trashed, {"Notes/a.md": where, "Old": where})
+
+    def test_trash_says_where_it_went_when_the_system_bin_fails(self):
+        vault, fake = self.vault({"Notes/a.md": "a"})
+        fake.trash_option, fake.system_bin_works = "system", False
+        self.assertEqual(vault.trash("Notes/a.md")["trash"], "vault .trash")
+
     def test_the_vault_wide_type_changes_only_when_asked(self):
         vault, fake = self.vault({"Notes/a.md": "a"})
         vault.set_property("Notes/a.md", "due", "soon")

@@ -10,7 +10,7 @@ from .errors import BannedError
 
 # Built by the core itself, with parameters it controls.
 USED = frozenset({
-    "vault", "help", "eval", "create", "append", "prepend", "move", "delete", "properties",
+    "vault", "help", "eval", "create", "append", "prepend", "move", "properties",
     "property:set", "property:remove", "links", "backlinks", "tasks", "tags", "files", "folders", "open",
 })
 
@@ -33,7 +33,8 @@ BANNED = (
 
 # Known and not offered by any tool.
 NOT_OFFERED = frozenset({
-    "aliases", "base:create", "base:query", "base:views", "bases", "commands", "deadends", "diff", "file",
+    # `delete` ignores the trash setting of the vault (Vault.trash says how): it is not run.
+    "aliases", "base:create", "base:query", "base:views", "bases", "commands", "deadends", "delete", "diff", "file",
     "folder", "history", "history:list", "history:open", "history:read", "hotkey", "hotkeys", "orphans",
     "outline", "plugin", "plugins", "plugins:enabled", "property:read", "recents", "rename", "snippets",
     "snippets:enabled", "tab:open", "tabs", "tag", "task", "template:insert", "template:read", "templates",

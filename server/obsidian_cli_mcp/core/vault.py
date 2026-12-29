@@ -375,14 +375,13 @@ class Vault(ExcalidrawMixin):
         state = self._stat(relative)
         if state["kind"] is None:
             raise NotFoundError(f"Not found (give the exact path): {relative}")
-        # The `delete` command follows the vault setting, which may be permanent deletion.
-        if state["kind"] == "file" and state["trash"] in ("local", "system"):
-            self._cli("delete", "path=" + relative)
-        else:
-            self._eval("trash", {"path": relative})
+        # Not the `delete` command of the CLI, also for a file: without `permanent` it calls
+        # app.vault.trash(file, true), so the file goes to the bin of the system whatever the vault setting says
+        # (seen in the code of Obsidian 1.16.2).
+        where = self._eval("trash", {"path": relative})
         if self._stat(relative)["exists"]:
             raise AppError(f"Still there after the deletion: {relative}. Stop and report it.")
-        return {"path": relative, "trash": "system" if state["trash"] == "system" else "vault .trash"}
+        return {"path": relative, "trash": "system" if where == "system" else "vault .trash"}
 
     # ----------------------------------------------------------- properties
 

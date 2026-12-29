@@ -100,6 +100,26 @@ class Templates(unittest.TestCase):
         self.assertEqual(answer["data"], 2)
         self.assertEqual(seen, ["save b", "close b", "close c"])
 
+    def test_trash_follows_the_setting_and_tells_where_the_file_went(self):
+        stub = r"""
+        const seen = [];
+        globalThis.app = {vault: {adapter: {getBasePath: () => "C:\\Vault",
+            trashSystem: async p => { seen.push("system " + p); return %s; },
+            trashLocal: async p => { seen.push("local " + p); }},
+          getConfig: () => %s, getAbstractFileByPath: p => ({path: p})}};
+        (async () => { const out = await eval(%s); process.stdout.write(JSON.stringify([JSON.parse(out), seen])); })();
+        """
+        code = json.dumps(js.build("trash", {"base": "c:/vault", "off": [], "visible": [], "path": "a.md"}))
+        for setting, bin_works, where, calls in (
+                ("local", True, "local", ["local a.md"]),
+                ("system", True, "system", ["system a.md"]),
+                ("system", False, "local", ["system a.md", "local a.md"]),
+                ("none", True, "local", ["local a.md"]),           # permanent deletion is never followed
+                (None, True, "system", ["system a.md"])):          # not set: the app's default
+            with self.subTest(setting=setting, bin_works=bin_works):
+                answer, seen = node_json(stub % (json.dumps(bin_works), json.dumps(setting), code))
+                self.assertEqual((answer["data"], seen), (where, calls))
+
     def test_another_vault_writes_nothing(self):
         answer, files = self.run_template("write", {"base": "c:/other", "path": "b.md", "content": "x",
                                                     "mode": "create", "inline": False}, {})
