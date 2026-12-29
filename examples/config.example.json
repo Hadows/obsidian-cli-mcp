@@ -1,0 +1,12 @@
+{
+  "vault_path": "/path/to/your/vault",
+  "off_limits": ["Private"],
+  "visible_folders": [],
+  "text_extensions": [".md", ".canvas", ".base"],
+  "allowed_plugin_commands": [],
+  "work_folder": "",
+  "keep_focus": true,
+  "timeouts": { "command": 30, "startup": 90 },
+  "limits": { "max_content_bytes": 2000000, "max_read_chars": 200000, "max_items": 1000 },
+  "skills": { "excalidraw": { "theme": "auto", "text_language": "English", "link_folders": [] } }
+}

@@ -1,0 +1,22 @@
+{
+ "name": "default",
+ "source": "Colours from Open Color (https://yeun.github.io/open-color/), MIT License, Copyright (c) heeyeun",
+ "neutral": {
+  "background": "#ffffff",
+  "ink": "#1e1e1e",
+  "secondary": "#495057",
+  "inactive": "#868e96",
+  "divider": "#ced4da",
+  "panel": "#f1f3f5"
+ },
+ "colors": {
+  "blue": {"soft": "#e7f5ff", "medium": "#a5d8ff", "full": "#4dabf7", "line": "#1971c2", "text": "#1864ab"},
+  "cyan": {"soft": "#e3fafc", "medium": "#99e9f2", "full": "#3bc9db", "line": "#0c8599", "text": "#0b7285"},
+  "green": {"soft": "#ebfbee", "medium": "#b2f2bb", "full": "#69db7c", "line": "#2f9e44", "text": "#2b8a3e"},
+  "yellow": {"soft": "#fff9db", "medium": "#ffec99", "full": "#ffd43b", "line": "#f08c00", "text": "#e67700"},
+  "orange": {"soft": "#fff4e6", "medium": "#ffd8a8", "full": "#ffa94d", "line": "#e8590c", "text": "#d9480f"},
+  "red": {"soft": "#fff5f5", "medium": "#ffc9c9", "full": "#ff8787", "line": "#e03131", "text": "#c92a2a"},
+  "pink": {"soft": "#fff0f6", "medium": "#fcc2d7", "full": "#f783ac", "line": "#c2255c", "text": "#a61e4d"},
+  "violet": {"soft": "#f3f0ff", "medium": "#d0bfff", "full": "#9775fa", "line": "#6741d9", "text": "#5f3dc4"}
+ }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "obsidian-cli-mcp",
+  "version": "0.3.0",
+  "description": "Work on an Obsidian vault through the running app and its official command line, with bans no request can lift, and draw Excalidraw diagrams in it.",
+  "author": { "name": "Hadows" },
+  "license": "MIT",
+  "keywords": ["obsidian", "mcp", "excalidraw"],
+  "userConfig": {
+    "config_file": {
+      "type": "file",
+      "title": "Vault configuration file",
+      "description": "JSON file with vault_path and the other settings (see examples/config.example.json).",
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "obsidian": {
+      "command": "uv",
+      "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "python", "-P", "-m", "obsidian_cli_mcp"],
+      "env": {
+        "PYTHONPATH": "${CLAUDE_PLUGIN_ROOT}/server",
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv",
+        "OBSIDIAN_CLI_MCP_CONFIG": "${user_config.config_file}"
+      }
+    }
+  }
+}
