@@ -263,5 +263,20 @@ class VisibleFolders(Case):
                 self.assertEqual(json.loads(target.read_text(encoding="utf-8")), json.loads(self.DRAWING))
 
 
+class Reading(Case):
+    def test_read_says_whom_each_arrow_joins(self):
+        self.open()
+        draw._collecting = False
+        draw._widths.update({"A": 10, "B": 10})
+        a, b = draw.rect(0, 0, 100, 50, label="A"), draw.rect(300, 0, 100, 50, label="B")
+        draw.arrow(a, b)
+        path = self.root / "d.excalidraw"
+        path.write_text(json.dumps({"elements": draw.elements}), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            draw.read(argparse.Namespace(file=str(path), json=None))
+        self.assertIn("arrows:\n  «A» -> «B»\n", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

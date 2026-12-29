@@ -166,6 +166,99 @@ for (const [from, links] of Object.entries(app.metadataCache.unresolvedLinks)) {
 return out;
 """
 
+_WIDER = r"""
+const CANVAS_LINK = /!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|\]\(<([^>]+)>\)|\]\(([^)\s]+)\)/g;
+// A file outside the visible folders is told apart from the others without being named.
+const masked = p => { if (off(p)) return "(off limits)"; if (shown(p)) return p;
+  let h = 2166136261; for (const c of p) h = Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0;
+  return "(not visible) " + h.toString(16); };
+const readable = f => !off(f.path) && !f.path.split("/").some(s => s.startsWith("."));
+"""
+
+# Every reference that a move of A.paths can change: made by one of them, leading to one of them, or naming one
+# of them (A.names), which covers a link that starts to lead to another file of the same name.
+TEMPLATES["link_map"] = _WIDER + r"""
+const paths = new Set(A.paths), names = new Set(A.names.map(exact));
+const links = [], stale = [];
+const decoded = p => { try { return decodeURIComponent(p); } catch (e) { return p; } };
+// A broken Markdown link is still written with %20: it names a file also in its decoded spelling.
+const named = p => [p, decoded(p)].some(s => names.has(exact(s.split("/").pop())));
+const add = (from, group, raw, target, path, sub) => {
+  if (paths.has(from) || (target && paths.has(target.path)) || named(path))
+    links.push({source: masked(from), group, link: shown(from) ? raw : null, sub,
+      target: target ? masked(target.path) : null});
+};
+const follow = (from, group, raw) => {
+  const at = raw.indexOf("#"), sub = at < 0 ? "" : raw.slice(at);
+  let path = at < 0 ? raw : raw.slice(0, at);
+  if (!path) return;
+  let target = app.metadataCache.getFirstLinkpathDest(path, from);
+  if (!target && path.includes("%")) { try { const plain = decodeURIComponent(path);
+    const found = app.metadataCache.getFirstLinkpathDest(plain, from);
+    if (found) { target = found; path = plain; } } catch (e) {} }
+  add(from, group, raw, target, path, sub);
+};
+for (const f of app.vault.getFiles()) {
+  if (!readable(f)) continue;
+  if (f.extension === "md") {
+    const c = app.metadataCache.getFileCache(f), seen = app.metadataCache.fileCache?.[f.path];
+    if (!c || (seen && (seen.mtime !== f.stat.mtime || seen.size !== f.stat.size))) stale.push(masked(f.path));
+    if (!c) continue;
+    for (const r of c.links || []) follow(f.path, "link", r.link);
+    for (const r of c.embeds || []) follow(f.path, "embed", r.link);
+    for (const r of c.frontmatterLinks || []) follow(f.path, "property " + r.key, r.link);
+    for (const r of c.referenceLinks || []) if (!/^[a-z][a-z0-9+.-]*:/i.test(r.link)) follow(f.path, "reference " + r.id, r.link);
+  } else if (f.extension === "canvas") {
+    let nodes = [];
+    try { nodes = JSON.parse(await app.vault.cachedRead(f)).nodes || []; }
+    catch (e) { stale.push(masked(f.path)); }
+    for (const n of nodes) {
+      if (n.type === "file" && n.file) {
+        const target = app.vault.getAbstractFileByPath(n.file);
+        add(f.path, "canvas file " + n.id, n.file, target, n.file, n.subpath || "");
+      } else if (n.type === "text" && n.text) {
+        for (const m of n.text.matchAll(CANVAS_LINK)) {
+          const raw = m[1] || m[2] || m[3];
+          if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) follow(f.path, "canvas text " + n.id, raw);
+        }
+      }
+    }
+  }
+}
+return {links, stale};
+"""
+
+# Old paths written as plain text: what no move rewrites (code, HTML, app URIs, queries). Real links are taken
+# out before the search: the link map counts them.
+TEMPLATES["mentions"] = _WIDER + r"""
+const found = [];
+const plain = async f => {
+  let text = await app.vault.cachedRead(f);
+  if (f.extension === "canvas") {
+    try { return (JSON.parse(text).nodes || []).map(n => String(n.text || n.url || "").replace(CANVAS_LINK, " "))
+      .join("\n"); } catch (e) { return text; }
+  }
+  const c = f.extension === "md" && app.metadataCache.getFileCache(f);
+  if (!c) return text;
+  const spans = [...(c.links || []), ...(c.embeds || [])].filter(r => r.position)
+    .sort((a, b) => b.position.start.offset - a.position.start.offset);
+  for (const r of spans) text = text.slice(0, r.position.start.offset) + " " + text.slice(r.position.end.offset);
+  for (const r of c.frontmatterLinks || []) if (r.original) text = text.split(r.original).join(" ");
+  return text;
+};
+const forms = p => { const out = [p];
+  if (p.includes("/") && p.toLowerCase().endsWith(".md")) out.push(p.slice(0, -3));
+  return [...new Set(out.flatMap(s => [s, encodeURI(s), encodeURIComponent(s)]))]; };
+for (const f of app.vault.getFiles()) {
+  if (!readable(f) || !shown(f.path) || !A.extensions.includes("." + f.extension.toLowerCase())) continue;
+  let text = await plain(f);
+  for (const pair of A.pairs) for (const form of forms(pair.new)) text = text.split(form).join("\u0000");
+  for (const pair of A.pairs) if (forms(pair.old).some(form => text.includes(form)))
+    found.push({file: f.path, path: pair.old});
+}
+return found;
+"""
+
 TEMPLATES["tags"] = r"""
 const counts = {};
 for (const f of app.vault.getMarkdownFiles()) {

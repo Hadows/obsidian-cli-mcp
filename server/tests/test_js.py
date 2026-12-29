@@ -106,6 +106,87 @@ class Templates(unittest.TestCase):
         self.assertEqual((answer["code"], files), ("wrong_vault", {}))
 
 
+LINKS_STUB = r"""
+const data = %s;
+const file = p => ({path: p, extension: p.split(".").pop(), stat: {mtime: 1, size: 1}});
+const resolve = name => Object.keys(data.files).find(p => p === name || p === name + ".md" ||
+  p.endsWith("/" + name) || p.endsWith("/" + name + ".md"));
+globalThis.app = {
+  vault: {adapter: {getBasePath: () => "C:\\Vault"}, getFiles: () => Object.keys(data.files).map(file),
+    getAbstractFileByPath: p => p in data.files ? file(p) : null, cachedRead: async f => data.files[f.path]},
+  metadataCache: {getFileCache: f => data.cache[f.path] || null, fileCache: data.seen,
+    getFirstLinkpathDest: name => { const p = resolve(name); return p ? file(p) : null; }},
+};
+(async () => process.stdout.write(await eval(%s)))();
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js not available")
+class LinkTemplates(unittest.TestCase):
+    def run_template(self, name, args, files, cache=None, seen=None):
+        args = {"base": "c:/vault", "off": ["Secret"], "visible": ["In"], **args}
+        data = {"files": files, "cache": cache or {}, "seen": seen or {}}
+        answer = node_json(LINKS_STUB % (json.dumps(data), json.dumps(js.build(name, args))))
+        self.assertTrue(answer["ok"], answer)
+        return answer["data"]
+
+    def test_link_map(self):
+        files = {"In/a.md": "", "In/b.md": "", "In/other.md": "", "Out/x.md": "", "Secret/s.md": "",
+                 "In/m.canvas": json.dumps({"nodes": [
+                     {"id": "1", "type": "file", "file": "In/a.md", "subpath": "#h"},
+                     {"id": "2", "type": "text", "text": "[[b|B]] [m](In/a.md) [w](https://e.x/a)"}]})}
+        cache = {
+            "In/a.md": {"links": [{"link": "#here"}, {"link": "other"}],
+                        "referenceLinks": [{"id": "r", "link": "In/b%20.md"}, {"id": "u", "link": "https://e.x"}]},
+            "In/b.md": {"links": [{"link": "other"}], "embeds": [{"link": "a#^k"}],
+                        "frontmatterLinks": [{"key": "up", "link": "gone/a"}]},
+            "Out/x.md": {"links": [{"link": "a"}]},
+            "Secret/s.md": {"links": [{"link": "a"}]},
+            # Broken, and naming a moved file only once decoded.
+            "In/other.md": {"referenceLinks": [{"id": "b", "link": "gone/%61.md"}]},
+        }
+        found = self.run_template("link_map", {"paths": ["In/a.md"], "names": ["a.md", "a"]}, files, cache,
+                                  seen={"In/b.md": {"mtime": 0, "size": 1}})
+        rows = {(r["source"].split()[0], r["group"], r["link"], r["sub"], r["target"]) for r in found["links"]}
+        self.assertEqual(rows, {
+            ("In/a.md", "link", "other", "", "In/other.md"),
+            ("In/a.md", "reference r", "In/b%20.md", "", None),
+            ("In/b.md", "embed", "a#^k", "#^k", "In/a.md"),
+            ("In/b.md", "property up", "gone/a", "", None),
+            ("In/m.canvas", "canvas file 1", "In/a.md", "#h", "In/a.md"),
+            ("In/m.canvas", "canvas text 2", "In/a.md", "", "In/a.md"),
+            ("(not", "link", None, "", "In/a.md"),
+            ("In/other.md", "reference b", "gone/%61.md", "", None),
+        })
+        hidden = next(r for r in found["links"] if r["link"] is None)
+        self.assertNotIn("x.md", hidden["source"])
+        # A note with no cache, or with an old one, is told as not indexed.
+        self.assertIn("In/b.md", found["stale"])
+        self.assertNotIn("In/other.md", found["stale"])
+        self.assertNotIn("Secret/s.md", found["stale"])
+
+    def test_mentions_of_old_paths(self):
+        files = {"In/a.md": "see old/n.md", "In/b.md": "obsidian://open?file=old%2Fn", "In/c.md": "`old/n`",
+                 "In/d.md": "new home: moved/old/n.md", "In/e.png": "old/n.md", "Out/x.md": "old/n.md",
+                 "Secret/s.md": "old/n.md"}
+        found = self.run_template("mentions", {"pairs": [{"old": "old/n.md", "new": "moved/old/n.md"}],
+                                               "extensions": [".md"]}, files)
+        self.assertEqual([r["file"] for r in found], ["In/a.md", "In/b.md", "In/c.md"])
+
+    def test_real_links_are_not_mentions(self):
+        link = "[[In/old]]"
+        files = {"In/a.md": "x " + link + " y", "In/b.md": "---\nup: \"[[In/old]]\"\n---\n",
+                 "In/m.canvas": json.dumps({"nodes": [{"type": "file", "file": "In/old.md"},
+                                                      {"type": "text", "text": link}]}),
+                 "In/n.canvas": json.dumps({"nodes": [{"type": "text", "text": "see In/old.md"}]})}
+        cache = {"In/a.md": {"links": [{"link": "In/old", "position": {"start": {"offset": 2},
+                                                                      "end": {"offset": 2 + len(link)}}}]},
+                 "In/b.md": {"frontmatterLinks": [{"key": "up", "link": "In/old", "original": link}]}}
+        found = self.run_template("mentions", {"pairs": [{"old": "In/old.md", "new": "In/new.md"}],
+                                               "extensions": [".md", ".canvas"]}, files, cache)
+        self.assertEqual([r["file"] for r in found], ["In/n.canvas"])
+
+
 def node_json(script):
     with tempfile.TemporaryDirectory() as folder:
         file = os.path.join(folder, "t.js")

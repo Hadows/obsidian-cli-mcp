@@ -66,7 +66,8 @@ the question. For a smaller one, decide and say so in the reply.
 - Always put the name beside or under the icon.
 - An icon stands on its own, without a box around it, unless the box means something.
 - With a configured catalogue, `icon()` takes its names (read it before using one); else Lucide names, see `icons.md`
-  beside this file.
+  beside this file. An icon with the flag `drawn` keeps its own colours: give it no `color`.
+- When none of them shows the thing, the skill `draw-icons` (`../draw-icons/SKILL.md`) draws a new one in the same scene.
 
 ## Links to notes
 - Link an element when it stands for a concept that has its own note: a click then opens the detail that the diagram
@@ -88,8 +89,9 @@ The scene is a short Python file, so that loops and computed positions do the re
   part, in drawing coordinates.
 - The theme of the drawing and of the PNG is the setting `theme` (`auto`: the one Obsidian shows now). `--light` or
   `--dark` on `build` and `render` forces it for the PNG.
-- `... read <file>`: texts and links of a diagram. `--json <out.excalidraw>` saves the uncompressed drawing, to a file
-  that is not among the notes. A drawing of the vault is read, checked and rendered only in a visible folder.
+- `... read <file>`: texts and links of a diagram, and whom each arrow joins. `--json <out.excalidraw>` saves the
+  uncompressed drawing, to a file that is not among the notes. A drawing of the vault is read, checked and rendered
+  only in a visible folder.
 - `... icons [name ...] --png <out.png>`: a picture of the icons; `icons --search <word>` lists Lucide names.
 - `... check <file>`: only the report. Drawings made by hand have many entries: they follow other rules.
 - If the app does not start or answer, stop and report it: never write the drawing to disk yourself.

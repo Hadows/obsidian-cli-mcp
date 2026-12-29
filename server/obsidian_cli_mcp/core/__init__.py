@@ -13,6 +13,9 @@ Public interface (everything else is internal):
     vault.prepend(path, content, inline=False)          -> {"path"}
     vault.edit(path, old_text, new_text)                -> {"path"}
     vault.move(source, destination)                     -> {"source", "destination", ...}
+    vault.check_move(source)                            # raises what would refuse the move
+    vault.link_map(paths, names)                        -> {"links": [...], "stale": [...]}
+    vault.mentions(pairs)                               -> [{"file", "path"}]  (old paths left as text)
     vault.trash(path)                                   -> {"path"}
     vault.properties(path)                              -> dict
     vault.set_property(path, name, value, type=None)    -> {"path", "name"}

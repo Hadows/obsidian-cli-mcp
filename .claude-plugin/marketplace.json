@@ -1,12 +1,12 @@
 {
   "name": "obsidian-cli-mcp",
-  "description": "The obsidian-cli-mcp plugin: an MCP server for an Obsidian vault and a skill that draws Excalidraw diagrams.",
+  "description": "The obsidian-cli-mcp plugin: an MCP server for an Obsidian vault, with skills for Excalidraw diagrams and icons and for reorganising notes.",
   "owner": { "name": "Hadows" },
   "plugins": [
     {
       "name": "obsidian-cli-mcp",
       "source": "./",
-      "description": "Work on an Obsidian vault through the running app and its official command line, with bans no request can lift, and draw Excalidraw diagrams in it."
+      "description": "Work on an Obsidian vault through the running app and its official command line, with bans no request can lift. Skills: draw Excalidraw diagrams and icons, check diagrams against their notes, move notes and check their links."
     }
   ]
 }

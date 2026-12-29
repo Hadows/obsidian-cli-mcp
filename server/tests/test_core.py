@@ -261,6 +261,20 @@ class Errors(Case):
         with self.assertRaises(AppError):
             vault.create("Notes/a.md", "a")
 
+    def test_console_errors_before_the_eval_answer(self):
+        # The CLI may print the app's console errors in front of the answer of the running eval.
+        vault, fake = self.vault({"Notes/a.md": "a"})
+        answer = fake.cmd_eval
+        fake.cmd_eval = lambda options, flags: "[error] {}\n[error] something else\n" + answer(options, flags)
+        self.assertEqual(vault.read("Notes/a.md")["content"], "a")
+
+    def test_console_errors_without_an_answer(self):
+        vault, fake = self.vault({"Notes/a.md": "a"})
+        for output in ("[error] {}\n", "[error] {}\nnothing\n", 'noise\n=> {"ok": true}\n'):
+            fake.answers["eval"] = output
+            with self.assertRaisesRegex(AppError, "Unexpected answer"):
+                vault.create("Notes/b.md", "b")
+
 
 class Edits(Case):
     def test_zero_one_two_matches(self):
@@ -287,6 +301,22 @@ class Operations(Case):
         with self.assertRaises(CoreError):
             vault.move("Notes/a.md", "Notes/b.md")
         self.assertEqual(len(fake.files), 2)
+
+    def test_check_move_moves_nothing(self):
+        vault, fake = self.vault({"Notes/a.md": "a"})
+        self.assertEqual(vault.check_move("Notes/a.md")["path"], "Notes/a.md")
+        with self.assertRaises(NotFoundError):
+            vault.check_move("Notes/none.md")
+        self.assertEqual(list(fake.files), ["Notes/a.md"])
+        self.assertNotIn("move", [call[2] for call in fake.calls])
+
+    def test_link_map_and_mentions_refuse_off_limits_paths_before_asking(self):
+        vault, fake = self.vault({"Notes/a.md": "a"})
+        for call in (lambda: vault.link_map([OFF + "/s.md"], ["s"]), lambda: vault.check_move(OFF + "/s.md"),
+                     lambda: vault.mentions([("Notes/a.md", OFF + "/a.md")])):
+            with self.assertRaises(BannedError):
+                call()
+        self.assertEqual(fake.calls, [])
 
     def test_trash_never_asks_for_permanent_deletion(self):
         vault, fake = self.vault({"Notes/a.md": "a", "Old/b.md": "b"})

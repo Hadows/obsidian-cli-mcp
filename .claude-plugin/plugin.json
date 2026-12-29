@@ -1,7 +1,7 @@
 {
   "name": "obsidian-cli-mcp",
-  "version": "0.3.0",
-  "description": "Work on an Obsidian vault through the running app and its official command line, with bans no request can lift, and draw Excalidraw diagrams in it.",
+  "version": "0.4.0",
+  "description": "Work on an Obsidian vault through the running app and its official command line, with bans no request can lift. Skills: draw Excalidraw diagrams and icons, check diagrams against their notes, move notes and check their links.",
   "author": { "name": "Hadows" },
   "license": "MIT",
   "keywords": ["obsidian", "mcp", "excalidraw"],

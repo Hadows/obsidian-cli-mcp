@@ -110,10 +110,14 @@ class Vault(ExcalidrawMixin):
         finally:
             if temporary and os.path.exists(temporary):
                 os.remove(temporary)
-        if not out.startswith("=> "):
+        # The CLI may print the app's console errors ("[error] {}") in front of the answer of the running eval.
+        result = out
+        while result.startswith("[error]"):
+            result = result.partition("\n")[2]
+        if not result.startswith("=> "):
             raise AppError(f"Unexpected answer from Obsidian: {out.strip()[:300]}")
         try:
-            answer = json.loads(out[3:])
+            answer = json.loads(result[3:])
         except ValueError:
             raise AppError(f"Unreadable answer from Obsidian: {out.strip()[:300]}") from None
         if answer.get("ok"):
@@ -337,6 +341,32 @@ class Vault(ExcalidrawMixin):
         if self._stat(dst)["kind"] != state["kind"] or (not case_only and self._stat(src)["exists"]):
             raise AppError(f"The move could not be confirmed: {src} -> {dst}. Stop and report it.")
         return {"source": src, "destination": dst, "files": found["files"]}
+
+    def check_move(self, source) -> dict:
+        """Raise what would refuse moving this file or folder, without moving it."""
+        relative = self.policy.check(source)
+        self.policy.check_movable(relative)
+        self.ensure_ready()
+        state = self._stat(relative)
+        if state["kind"] is None:
+            raise NotFoundError(f"Not found (give the exact path): {relative}")
+        return {"path": relative, **self._eval("move_check", {"path": relative})}
+
+    def link_map(self, paths, names) -> dict:
+        """The references that a move of these files can change: made by a path of `paths`, leading to one, or
+        naming one of `names` (file names, with and without extension). {"links": [{"source", "group", "link",
+        "sub", "target"}], "stale": [notes the app has not indexed yet]}. Off-limits notes are not read; a file
+        outside the visible folders is masked."""
+        args = {"paths": [self.policy.check(p) for p in paths], "names": list(names)}
+        self.ensure_ready()
+        return self._eval("link_map", args, timeout=self.config.command_timeout * 4)
+
+    def mentions(self, pairs) -> list:
+        """Visible text notes that still write an old path of `pairs` [(old, new)] as text."""
+        rows = [{"old": self.policy.check(old), "new": self.policy.check(new)} for old, new in pairs]
+        self.ensure_ready()
+        return self._eval("mentions", {"pairs": rows, "extensions": list(self.config.text_extensions)},
+                          timeout=self.config.command_timeout * 4)
 
     def trash(self, path) -> dict:
         relative = self.policy.check(path)

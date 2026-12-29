@@ -1,5 +1,13 @@
 # obsidian-cli-mcp
 
+An MCP server that lets an agent work on an Obsidian vault **through the running app**, using only the official
+Obsidian command line, with bans that no request can lift. Four skills come with it:
+
+- [`excalidraw`](#excalidraw): draws diagrams in the vault, with your colours, icons and links to notes.
+- [`check-diagram`](#check-diagram): lists where a drawing and the notes that it links no longer agree.
+- [`reorganize-notes`](#reorganize-notes): moves or renames many notes, counting the links to catch damage.
+- [`draw-icons`](#draw-icons): draws new Excalidraw icons of any subject, in three styles.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/example-dark.png">
   <img alt="How an agent edits a note: it asks the MCP server, which checks path and vault and drives Obsidian; the note is read back." src="docs/example-light.png">
@@ -7,12 +15,9 @@
 
 *Drawn by the included `excalidraw` skill from [examples/scene.py](examples/scene.py), with the default palette and icons.*
 
-An MCP server that lets an agent work on an Obsidian vault **through the running app**, using only the official
-Obsidian command line.
-
-What sets it apart from other servers with a similar name: no community plugin of its own and no direct file
-editing; it starts Obsidian when it is closed, checks that the open vault is the configured one, verifies what
-it writes, and has bans that no request can lift.
+What sets the server apart from others with a similar name: no community plugin of its own and no direct file
+editing; it starts Obsidian when it is closed, checks that the open vault is the configured one, and verifies what
+it writes.
 
 While it works, Obsidian does not get in your way: if a command or the start of the app brings it to the front,
 the window you were working in gets the focus back at once (Windows only, see `keep_focus`).
@@ -20,9 +25,11 @@ the window you were working in gets the focus back at once (Windows only, see `k
 ## What it needs
 
 - Obsidian with the command line interface enabled (Settings, General) and an installer that ships
-  `Obsidian.com` on Windows.
+  `Obsidian.com` on Windows. The script of `check-diagram` reads drawings from their files, also with Obsidian
+  closed.
 - Python 3.11 or later. `uv` is used by the plugin manifest and to build the environment.
-- For the `excalidraw` tool: the Excalidraw plugin, in a version that has its own command line.
+- For the `excalidraw` tool and for drawing (skills `excalidraw` and `draw-icons`): the Excalidraw plugin, in a
+  version that has its own command line.
 - "Automatically update internal links" enabled (Settings, Files and links): without it, moves are refused.
 
 ## Tried on
@@ -78,7 +85,7 @@ folder is never used. A relative `vault_path` is relative to the configuration f
 |---|---|
 | `vault_path` | The vault folder (required). Its name is the vault name. |
 | `off_limits` | Folders that no operation may read, list or change. |
-| `visible_folders` | If not empty, the only folders or files the tools and the drawing skill work in. A bare name is looked for only among them: a file elsewhere, also in the vault root, is reported as not found. |
+| `visible_folders` | If not empty, the only folders or files the tools and the skills work in (exceptions under "Limits of the bans"). A bare name is looked for only among them: a file elsewhere, also in the vault root, is reported as not found. |
 | `text_extensions` | Files that can be read and edited as text. |
 | `allowed_plugin_commands` | Exact app command ids that the `run_command` tool may run, without wildcards; empty (the default) means no such tool. |
 | `work_folder` | Visible folder for short-lived Excalidraw request files (vault root if empty). |
@@ -127,11 +134,16 @@ There is no text search: the Obsidian command line has none.
 
 ### Limits of the bans
 
-- They protect only what goes through this server. An agent with file or shell tools needs its own rules.
+- They protect only what goes through this server and the scripts of its skills. An agent with file or shell tools
+  needs its own rules.
 - `visible_folders` narrows the work, `off_limits` is the protection. In particular:
   - a drawing in a visible folder may embed notes that are not visible, and `out` of an `excalidraw` export may
     name a file outside the visible folders;
   - a move lets Obsidian rewrite links in notes that are not visible;
+  - `reorganize-notes` therefore reads the links of those notes too: each one is reported as
+    `(not visible) <hash>`, without its path or link text (the heading or block of the link and the name of the
+    property that holds it are returned);
+  - `draw-icons` writes the configured icon library and its catalogue wherever they are, unless off-limits;
   - the short-lived files of `work_folder` are not checked against `visible_folders`.
 - Whoever can edit the configuration or the code can change them.
 - The text of an allowed note may mention or link an off-limits note; the link text is returned as written.
@@ -144,14 +156,17 @@ There is no text search: the Obsidian command line has none.
 
 ## Skills
 
+Installed as a plugin, all four come with it. Without that, let a skill of your vault tell the agent to read
+`skills/<name>/SKILL.md` and to run its script with `--config <your configuration>`; keep the repository whole,
+because the scripts use each other and the server's core. They need Python 3.11 or later and no package to install.
+
+Off-limits folders are closed to their scripts too. Unlike the server, the scripts read some files straight from
+disk, and `draw-icons` writes the icon library itself.
+
 ### excalidraw
 
 `skills/excalidraw/` draws diagrams from a short Python scene through the Excalidraw plugin: a palette, icons,
 links to notes, a report of overlaps, a PNG as the app shows it, and no overwriting of a drawing changed by hand.
-It needs Python 3.11 or later, no package to install, and the plugin with its own command line.
-
-Installed as a plugin, the skill comes with it. Without that, let a skill of your vault tell the agent to read
-`skills/excalidraw/SKILL.md` and to run its script with `--config <your configuration>`.
 
 Everything has a default. `skills.excalidraw` in the configuration replaces what is yours; file paths are relative to
 the configuration file, folders are vault paths.
@@ -160,7 +175,7 @@ the configuration file, folders are vault paths.
 |---|---|
 | `palette` | A file with the colours that replace the default ones (see below). |
 | `theme` | `auto` (default), `light` or `dark` (see below). |
-| `icons`, `icon_library` | A Markdown catalogue and its `.excalidrawlib`, instead of the Lucide icons. Together. |
+| `icons`, `icon_library` | A Markdown catalogue and its `.excalidrawlib`, instead of the Lucide icons. `icons` needs `icon_library`; the library alone is only where `draw-icons` keeps new icons. |
 | `series` | List of `{"folders": [...], "file": "..."}`: conventions for the diagrams of those folders. |
 | `reply_language`, `text_language` | Languages of the replies and of the texts in the diagrams. |
 | `link_folders` | Folders whose notes may be linked (all visible ones if absent). |
@@ -189,6 +204,89 @@ default) is on. With that option Obsidian's theme wins over the saved one, force
 The default colours are from [Open Color](https://yeun.github.io/open-color/) (MIT License, Copyright (c) heeyeun).
 The default icons are Lucide, inserted by the plugin: none is shipped here.
 
+### check-diagram
+
+`skills/check-diagram/` compares an Excalidraw drawing with the notes that it links, plus the ones you name, and lists
+where the two no longer say the same thing: names changed, elements gone or never drawn, arrows that say otherwise than
+the text, links to missing notes. Each difference quotes the sentence of the note and names the point of the drawing.
+It changes nothing, because either side may be the right one.
+
+It works on one drawing or on a folder, and it can start from notes that changed: it finds the drawings that link
+them and stops at once when there are none. To have it run by itself, let the instructions of your vault say when.
+
+- A broken link (missing file, heading or block) is certain: a script finds it. The rest is a judgment of the model,
+  with possible misses and false alarms.
+- A drawing that links no note is compared only with the notes that you name.
+- A free sketch gives little to compare; freehand strokes and images are not read.
+- Arrows that are not attached to their shapes, and names written beside a shape, are read from the geometry: a
+  picture of the drawing (which needs Obsidian) settles a doubt.
+
+The script reads the drawings from their files (commands `find`, `list` and `extract`), never enters off-limits or
+hidden folders and stays within `visible_folders`. It has no settings of its own: the replies follow
+`skills.excalidraw.reply_language`.
+
+### reorganize-notes
+
+`skills/reorganize-notes/` moves many notes to new folders or names and checks that no link was damaged. A large move
+damages links without saying so: a link can break, and one that stays alive can lead to another note of the same name.
+
+- It follows your list of moves, or reads the notes, proposes an arrangement and waits for your yes. A yes covers only
+  the plan shown.
+- Before anything moves it refuses destinations that exist, two files going to one path, chains and swaps, off-limits
+  or not visible paths, and moves that an off-limits note links to.
+- It counts the links that the moves can change, moves one file at a time through Obsidian and counts again after each
+  one. At the first difference it stops: you choose to go on, or to go back with the inverse moves, last first.
+- The state of the run is a JSON file outside the notes, so an interrupted run can be resumed or taken back.
+- It does not merge or delete notes, rewrite their text or change tags.
+
+Counted: wiki links and Markdown links (headings and blocks too), embeds, links in properties, canvas cards and links
+in canvas texts, links in Excalidraw drawings, reference-style definitions. In Obsidian 1.16.2 a move rewrites all of
+them **but reference-style definitions**: the count finds those. HTML `href`, `obsidian://` addresses, paths written as
+text or in code and queries are not links: nothing rewrites them, and the script only lists the text notes that still
+hold an old full path. Settings of Obsidian and of plugins, hidden folders and off-limits notes are not looked at.
+
+It has no settings in `skills`.
+
+### draw-icons
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/draw-icons-dark.png">
+  <img alt="A lighthouse, a potion and concurrency, each drawn in outline, in flat colour and by hand, large and small." src="docs/draw-icons-light.png">
+</picture>
+
+`skills/draw-icons/` draws a new Excalidraw icon of any subject, from written conventions and without looking at a
+library. Three styles: **outline** for dense technical diagrams, **flat colour** for games, living things and
+materials, **hand-drawn** for sketches and explanations. The skill chooses by the context and says why; a style that
+you name, or that the drawing already uses, prevails. Each icon has a simple version (80 units), to stand beside a
+name, and a rich one (240).
+
+- The icons are native shapes in the colours of your palette, drawn by a short Python scene, alone or inside a diagram.
+- Light and shade are right in the theme of `skills.excalidraw.theme`. Excalidraw reverses the lightness in the other
+  one: the skill checks that the icon is still recognised there, but its light then comes from the wrong side.
+- An abstract concept is drawn as a situation in which it happens, and needs its name beside it.
+
+**Your library.** With `skills.excalidraw.icon_library` configured, the skill can keep an icon there. It adds the icon
+after the last item and changes nothing else, refuses a name already taken, makes a backup first and reads the file
+again after writing. With a catalogue (`icons`) it adds the row too, with the flag `drawn`: `icon()` then places the
+icon with its own colours and strokes. With `icon_library` alone, diagrams keep the Lucide icons. Backups go to
+`~/.config/obsidian-cli-mcp/backups` (the last 10 of each file), or where `--backups` says.
+
+The Library panel of the Excalidraw plugin shows only the `.excalidrawlib` files directly in the plugin's own library
+folder, when the plugin keeps its library in the vault. There it loads a changed file again, and its own saves keep
+the items found in it (read in the code of 2.30.2, not tried live). `save` says whether yours is shown.
+
+| Key of `skills.draw-icons` | Meaning |
+|---|---|
+| `save_to_library` | `when_asked` (default): only when you ask. `always`: each finished icon. |
+
+```sh
+python skills/draw-icons/scripts/draw_icons.py preview skills/draw-icons/examples/potion.py --png potion.png --config /abs/path/config.json
+python skills/draw-icons/scripts/draw_icons.py save scene.py lighthouse lighthouse-rich --use "a guide, a warning" --config /abs/path/config.json
+```
+
+`preview` needs the running Obsidian. `save` can need it too: a catalogue that is a note of the vault is written
+through the app.
+
 ## Using the core from a skill
 
 `obsidian_cli_mcp.core` needs the standard library only. A script under `skills/<name>/scripts/` imports it by a
@@ -215,17 +313,23 @@ The full interface is documented at the top of `server/obsidian_cli_mcp/core/__i
 plugin's answer (`ok`, `mutation`, `persistence`, `data`) and raises when `ok` is false.
 `excalidraw_script` accepts only `.md` or `.js` files under `skills/`.
 
+For a script that moves files: `check_move(source)` raises what would refuse a move, `link_map(paths, names)` returns
+the links that a move can change, and `mentions(pairs)` the notes that still write an old path as text.
+
 ## Tests
 
 ```sh
 server/.venv/Scripts/python -B -m unittest discover -s server/tests
 server/.venv/Scripts/python -B -m unittest discover -s skills/excalidraw/tests
+server/.venv/Scripts/python -B -m unittest discover -s skills/check-diagram/tests
+server/.venv/Scripts/python -B -m unittest discover -s skills/reorganize-notes/tests
+server/.venv/Scripts/python -B -m unittest discover -s skills/draw-icons/tests
 server/.venv/Scripts/python -B skills/excalidraw/tests/live.py --config /abs/path/config.json
 ```
 
-The first two need neither Obsidian nor a real vault; the last one draws a temporary drawing in the vault of the
-configuration and removes it. The tests of the JavaScript templates need Node.js and are
-skipped without it. Starting a closed app is tested with fakes only.
+All but the last need neither Obsidian nor a real vault; the last one draws a temporary drawing in the vault of the
+configuration and removes it. The tests of the JavaScript templates need Node.js and are skipped without it.
+Starting a closed app is tested with fakes only.
 
 ## License
 

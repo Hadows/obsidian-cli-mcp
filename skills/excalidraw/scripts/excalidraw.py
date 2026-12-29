@@ -25,6 +25,7 @@ import string
 import sys
 import time
 import traceback
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -42,6 +43,12 @@ HEADS = {None, "arrow", "triangle", "triangle_outline", "diamond", "diamond_outl
 # The script knows the entries of the default palette; a vault may replace their values and give them its own names.
 NEUTRAL_ROLES = ("ink", "secondary", "inactive", "divider", "panel", "background")
 SHADE_ROLES = ("soft", "medium", "full", "line", "text")
+# Names for what the reader sees, whatever the theme: Excalidraw reverses the lightness of the stored colours, so the
+# lightest shade of a colour is `text` in the dark theme and `medium` in the light one.
+SEEN_SHADES = {"dark": {"deep": "medium", "shade": "full", "lit": "line", "shine": "text"},
+               "light": {"deep": "text", "shade": "line", "lit": "full", "shine": "medium"}}
+SEEN_NEUTRALS = {"dark": {"white": "ink", "grey": "secondary", "black": "background"},
+                 "light": {"white": "panel", "grey": "divider", "black": "ink"}}
 # Settings of this skill in the configuration of the vault (key skills.excalidraw). Paths are relative to it.
 SETTINGS_KEYS = {"palette": str, "icons": str, "icon_library": str, "series": list, "reply_language": str,
                  "text_language": str, "link_folders": list, "theme": str}
@@ -52,6 +59,7 @@ vault = None  # the Vault of the configuration
 VAULT = None  # its folder
 SETTINGS = {}
 ROLES, SHADES, COLORS, HUES, STORED = {}, {}, {}, [], set()
+HUE_ROLES = {}
 _shown_theme = None  # what Obsidian shows, asked once
 
 elements, errors = [], []  # the scene being built; errors stop the build
@@ -75,8 +83,8 @@ def read_settings(config):
             fail(f"skills.excalidraw.{key} must be a {SETTINGS_KEYS[key].__name__}")
     if found.get("theme", "auto") not in THEMES:
         fail(f"skills.excalidraw.theme must be one of: {', '.join(THEMES)}")
-    if ("icons" in found) != ("icon_library" in found):
-        fail("skills.excalidraw: icons (the catalogue) and icon_library go together")
+    if "icons" in found and "icon_library" not in found:
+        fail("skills.excalidraw: icons (the catalogue) needs icon_library")
     base = Path(config.source).parent if config.source else Path.cwd()
     absolute = lambda p: str((base / Path(p).expanduser()).resolve())
     for key in ("palette", "icons", "icon_library"):
@@ -134,6 +142,8 @@ def load_palette(path=None):
     ROLES.update(own["neutral"])
     SHADES.clear()
     SHADES.update(own["shades"])
+    HUE_ROLES.clear()
+    HUE_ROLES.update(own["colors"])
     COLORS.clear()
     COLORS.update({n: _stored(v, path) for n, v in neutral.items()})
     COLORS.update({f"{c}.{s}": _stored(v, path) for c, d in colors.items() for s, v in d.items()})
@@ -223,8 +233,20 @@ def _id():
 
 
 def named(name):
-    """The palette name of '@role', which is what a default argument holds; any other name as it is."""
-    return ROLES[name[1:]] if isinstance(name, str) and name.startswith("@") else name
+    """The palette name of '@role', a default name that holds in every vault ('@ink', '@blue', '@blue.line'), and of
+    what the reader sees in the theme of the drawing ('white', '<colour>.lit'). Any other name as it is."""
+    if not isinstance(name, str) or name in COLORS:
+        return name
+    first, dot, shade = name.removeprefix("@").partition(".")
+    if not dot:
+        if first in SEEN_NEUTRALS["dark"]:
+            return ROLES[SEEN_NEUTRALS[theme()][first]]
+        return {**HUE_ROLES, **ROLES}.get(first, name) if name.startswith("@") else name
+    if name.startswith("@"):
+        first, shade = HUE_ROLES.get(first, first), SHADES.get(shade, shade)
+    if shade in SEEN_SHADES["dark"]:
+        shade = SHADES[SEEN_SHADES[theme()][shade]]
+    return f"{first}.{shade}"
 
 
 def color(name):
@@ -494,6 +516,208 @@ def arrow(a, b, label=None, color="@ink", sw=2, style="solid", via=(), out=None,
     return e
 
 
+# icons drawn by the scene: the conventions are those of the skill draw-icons
+GRID = 80  # side of the square of an icon, in its own units
+
+
+def mirror(nodes):
+    """The right half of a figure symmetric about x = 40, from the bottom centre to the top centre -> the whole."""
+    return [*nodes, *flip(nodes[1:-1])[::-1]]
+
+
+def flip(nodes):
+    """The same nodes on the other side of x = 40."""
+    return [(GRID - x, y, *corner) for x, y, *corner in nodes]
+
+
+def turned(nodes, centre, degrees):
+    """The nodes rotated about a point, clockwise."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [(centre[0] + (x - centre[0]) * c - (y - centre[1]) * s,
+             centre[1] + (x - centre[0]) * s + (y - centre[1]) * c, *corner) for x, y, *corner in nodes]
+
+
+def arc(cx, cy, r, start=0, end=360, ry=None, every=7.5):
+    """Points along a circle, or an ellipse with ry. Degrees clockwise from the top: arc(40, 40, 9, 0, 180) is the
+    right half of a disc. every: degrees between two points; about 45 for a curve drawn by hand, which few nodes keep
+    calm."""
+    n = max(2, math.ceil(abs(end - start) / every))
+    turn = [math.radians(start + (end - start) * i / n) for i in range(n + (abs(end - start) < 360))]
+    return [(cx + r * math.sin(a), cy - (ry or r) * math.cos(a)) for a in turn]
+
+
+def band(nodes, width, aside=0):
+    """The figure of a ribbon of this width along the curve through the nodes. aside: moves it to the right of the
+    way it runs, so that band(nodes, 3, 1.5) is the right half of band(nodes, 6)."""
+    way = [q for run in _runs(nodes, False) for q in _sampled(run, 7)[:-1]] + [nodes[-1][:2]]
+    sides = ([], [])
+    for i, (x, y) in enumerate(way):
+        (ax, ay), (bx, by) = way[max(i - 1, 0)], way[min(i + 1, len(way) - 1)]
+        d = math.dist((ax, ay), (bx, by)) or 1
+        for side, far in zip(sides, (aside - width / 2, aside + width / 2)):
+            side.append((x - (by - ay) / d * far, y + (bx - ax) / d * far))
+    return [*sides[0], *sides[1][::-1]]
+
+
+def _right_of(points, x):
+    """The part of a closed figure at the right of x."""
+    out = []
+    for a, b in zip(points, [*points[1:], points[0]]):
+        if a[0] >= x:
+            out.append(a[:2])
+        if (a[0] < x) != (b[0] < x):
+            out.append((x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])))
+    if len(out) < 3:
+        errors.append(f"right_of={x}: nothing of the figure is there")
+        return points
+    return out
+
+
+def _round_corners(points, r, closed, unit):
+    """The points with an arc in place of each corner. r: one radius, or one for each point."""
+    n, out = len(points), []
+    radii = list(r) if isinstance(r, (list, tuple)) else [r] * n
+    if len(radii) != n:
+        errors.append(f"{len(radii)} radii for {n} points")
+        return points
+    for i, p in enumerate(points):
+        a, b = points[i - 1], points[(i + 1) % n]
+        da, db = math.dist(p, a), math.dist(p, b)
+        if (not closed and i in (0, n - 1)) or not radii[i] or not da or not db:
+            out.append(p)
+            continue
+        ua, ub = ((a[0] - p[0]) / da, (a[1] - p[1]) / da), ((b[0] - p[0]) / db, (b[1] - p[1]) / db)
+        half = math.acos(max(-1, min(1, ua[0] * ub[0] + ua[1] * ub[1]))) / 2
+        mid = (ua[0] + ub[0], ua[1] + ub[1])
+        far = math.hypot(*mid)
+        if far < 1e-6:  # no corner: the point lies on a straight side
+            out.append(p)
+            continue
+        cut = min(radii[i] / math.tan(half), da / 2, db / 2)
+        rad = cut * math.tan(half)
+        c = (p[0] + mid[0] / far * rad / math.sin(half), p[1] + mid[1] / far * rad / math.sin(half))
+        first = math.atan2(p[1] + ua[1] * cut - c[1], p[0] + ua[0] * cut - c[0])
+        last = math.atan2(p[1] + ub[1] * cut - c[1], p[0] + ub[0] * cut - c[0])
+        turn = (last - first + math.pi) % (2 * math.pi) - math.pi
+        steps = max(3, math.ceil(abs(turn) / (2 * math.acos(1 - .1 / (rad * unit + 3)))))  # off by .1 at most
+        out += [(c[0] + rad * math.cos(first + turn * t / steps), c[1] + rad * math.sin(first + turn * t / steps))
+                for t in range(steps + 1)]
+    return out
+
+
+def _runs(nodes, closed):
+    """The runs of a curve, from one sharp corner to the next."""
+    nodes = [*nodes, nodes[0]] if closed else list(nodes)
+    at = [0, *(i for i in range(1, len(nodes) - 1) if len(nodes[i]) > 2 and nodes[i][2]), len(nodes) - 1]
+    return [[n[:2] for n in nodes[a:b + 1]] for a, b in zip(at, at[1:])]
+
+
+def _sampled(run, steps):
+    """Points along the curve that Excalidraw draws through the nodes (Catmull-Rom, with the ends repeated)."""
+    if len(run) < 3:
+        return run
+    q, out = [run[0], *run, run[-1]], []
+    for a, b, c, d in zip(q, q[1:], q[2:], q[3:]):
+        for t in (i / steps for i in range(steps)):
+            out.append(tuple(b[j] + .5 * t * (c[j] - a[j] + t * (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]
+                             + t * (3 * (b[j] - c[j]) + d[j] - a[j]))) for j in (0, 1)))
+    return [*out, run[-1]]
+
+
+class Pen:
+    """Draws one icon on its grid of 80 x 80 units, origin at the top left. Coordinates and radii are in units; stroke
+    widths are those of the icon at its own size (80, or 240 when rich) and follow the size asked for. right_of=x
+    draws only the part of a filled figure at the right of x: its shade."""
+
+    def __init__(self, name, x, y, size, rich, sw, rough, seed):
+        self.name, self.x, self.y, self.rich, self.sw, self.rough = name, x, y, rich, sw, rough
+        self.unit, self.scale = size / GRID, size / (GRID * (3 if rich else 1))
+        self.seed = zlib.crc32(name.encode()) % 10 ** 6 if seed is None else seed
+        self.count, self.group = 0, _id()
+        self.box = self._own(_add("rectangle", x, y, size, size, strokeColor="transparent"))
+
+    def _own(self, e, rough=None):
+        self.count += 1
+        e.update(groupIds=[self.group], customData={"icon": self.name}, seed=self.seed * 1000 + self.count,
+                 roughness=self.rough if rough is None else rough)
+        return e
+
+    def _at(self, x, y):
+        return self.x + x * self.unit, self.y + y * self.unit
+
+    def _width(self, sw):
+        return round((self.sw if sw is None else sw) * self.scale, 3) or 1  # the plugin refuses 0
+
+    def _through(self, points, fill, stroke, sw, curve=False, closed=False, rough=None):
+        points = [self._at(*p[:2]) for p in points]
+        return self._own(_path("line", [*points, points[0]] if closed else points, stroke, self._width(sw), "solid",
+                               curve, False, backgroundColor=color(fill)), rough)
+
+    def line(self, *points, stroke="@ink", sw=None):
+        """A broken line through the points."""
+        return self._through(points, None, stroke, sw)
+
+    def polygon(self, points, r=0, fill=None, stroke=None, sw=None, closed=True, rough=None, right_of=None):
+        """A figure with straight sides. r: radius of the corners, one for all or a list with one for each."""
+        points = _round_corners(points, r, closed, self.unit) if r else points
+        if right_of is not None:
+            points = _right_of(points, right_of)
+        return self._through(points, fill, stroke, sw, False, closed, rough)
+
+    def curve(self, nodes, fill=None, stroke=None, sw=None, closed=False, rough=None, right_of=None):
+        """A smooth line through the nodes (x, y); (x, y, 1) is a sharp corner. A closed figure starts at a corner.
+        The fill is one polygon, the outline one curve from each corner to the next. Returns the elements."""
+        runs, made = _runs(nodes, closed), []
+        if fill:
+            inside = [q for run in runs for q in _sampled(run, 7 if self.unit > 1 else 4)[:-1]]
+            made.append(self.polygon(inside if closed else [*inside, runs[-1][-1]], 0, fill, None, sw, rough=rough,
+                                     right_of=right_of))
+        if stroke:
+            made += [self._through(run, None, stroke, sw, len(run) > 2, rough=rough) for run in runs]
+        return made
+
+    def rect(self, x, y, w, h, r=0, fill=None, stroke=None, sw=None, right_of=None):
+        """r: one radius, or a list from the top left corner, clockwise."""
+        # a native rectangle has one radius, and rounds at most a quarter of its short side
+        if isinstance(r, (list, tuple)) or r > min(w, h) / 4 or right_of is not None:
+            return self.polygon([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], r, fill, stroke, sw,
+                                right_of=right_of)
+        return self._own(_add("rectangle", *self._at(x, y), w * self.unit, h * self.unit, strokeWidth=self._width(sw),
+                              strokeColor=color(stroke), backgroundColor=color(fill),
+                              roundness={"type": 3, "value": r * self.unit} if r else None))
+
+    def ellipse(self, cx, cy, rx, ry=None, fill=None, stroke=None, sw=None, right_of=None):
+        """Centre and radii."""
+        ry = ry or rx
+        if right_of is not None:
+            return self.polygon(arc(cx, cy, rx, ry=ry), 0, fill, stroke, sw, right_of=right_of)
+        return self._own(_add("ellipse", *self._at(cx - rx, cy - ry), 2 * rx * self.unit, 2 * ry * self.unit,
+                              strokeWidth=self._width(sw), strokeColor=color(stroke), backgroundColor=color(fill),
+                              roundness={"type": 2}))
+
+    def wash(self, nodes, hue, curve=False):
+        """The colour of a hand-drawn part, moved right and down out of register. The outline comes after it."""
+        d = 1 if self.rich else 2
+        moved = [(x + d, y + d, *corner) for x, y, *corner in nodes]
+        (self.curve if curve else self.polygon)(moved, fill=f"{hue}.{SHADES['medium']}", closed=True, rough=0)
+
+    def hatch(self, nodes, hue, curve=False, cross=False, right_of=None):
+        """Slanting strokes over a part, or crossed ones."""
+        made = (self.curve if curve else self.polygon)(nodes, fill=f"{hue}.{SHADES['line']}", sw=1.5, closed=True,
+                                                       right_of=right_of)
+        (made[0] if curve else made)["fillStyle"] = "cross-hatch" if cross else "hachure"
+
+
+def new_icon(name, x, y, size=None, rich=False, sw=2, rough=0, seed=None, link=None):
+    """A Pen for an icon drawn here, in the square (x, y, size, size). size: 80, or 240 when rich. sw: width of its
+    strokes. rough: 1 for a hand-drawn stroke. seed: another number gives another tremble; it comes from the name, so
+    that each build repeats the same strokes. pen.box is the whole square, for arrows and positions."""
+    pen = Pen(name, x, y, size or GRID * (3 if rich else 1), rich, sw, rough, seed)
+    if link:
+        globals()["link"](pen.box, link)
+    return pen
+
+
 # icons
 def _bounds(e):
     if e.get("points"):
@@ -530,7 +754,7 @@ def catalogue():
 def icon(name, x, y, size=64, color="@ink", link=None):
     """An icon centred in the square (x, y, size, size): of the configured catalogue when there is one, else a Lucide
     icon by name. color: a colour without shade, or the ink or inactive neutral. The element returned has the real
-    size of the drawing, often less than the square."""
+    size of the drawing, often less than the square. An icon with the flag `drawn` keeps its own colours and strokes."""
     color = named(color)
     plain = (ROLES["ink"], ROLES["inactive"])
     if color not in (*HUES, *plain):
@@ -556,6 +780,8 @@ def icon(name, x, y, size=64, color="@ink", link=None):
     if ref not in _library:
         errors.append(f"icon {name!r}: the library no longer holds the item {ref}, update the catalogue")
         return rect(x, y, size, size)
+    if "drawn" in flags and color != ROLES["ink"]:
+        errors.append(f"icon {name!r} keeps the colours it was drawn with: give none")
     return _place(_library[ref], flags, x, y, size, color, name, link)
 
 
@@ -618,6 +844,17 @@ def _place(items, flags, x, y, size, hue, name, to=None):
     g = _id()
     anchor = _add("rectangle", dx, dy, (x1 - x0) * k, (y1 - y0) * k, strokeColor="transparent", groupIds=[g],
                   customData={"icon": name})
+    if "drawn" in flags:
+        for e in parts:
+            e.update(id=_id(), x=dx + (e["x"] - x0) * k, y=dy + (e["y"] - y0) * k, width=e["width"] * k,
+                     height=e["height"] * k, groupIds=[g], strokeWidth=round(e["strokeWidth"] * k, 3), link=None,
+                     customData={"icon": name})
+            if e.get("points"):
+                e["points"] = [[p[0] * k, p[1] * k] for p in e["points"]]
+            if (e.get("roundness") or {}).get("value"):
+                e["roundness"]["value"] *= k
+        elements.extend(parts)
+        parts = []
     for e in parts:
         e.update(id=_id(), x=dx + (e["x"] - x0) * k, y=dy + (e["y"] - y0) * k, width=e["width"] * k,
                  height=e["height"] * k, groupIds=[g], boundElements=[], frameId=None, link=None, roughness=0,
@@ -849,7 +1086,7 @@ def differences(want, have, ids):
         if h is None:
             found.append((e, "element", "present", None))
             continue
-        for f in set(e) - VOLATILE:
+        for f in set(e) - (VOLATILE - {"seed"} if e.get("roughness") else VOLATILE):  # the seed is a rough stroke
             a, b = e[f], h.get(f)
             if f == "containerId":
                 a = m(a)
@@ -886,7 +1123,8 @@ def _same(a, b, tol=.05):
 
 def write_drawing(els, path, force, mark):
     """Creates the drawing, or replaces what it holds. Returns ids, differences that each step left, elements.
-    mark: the file that holds the revision this scene wrote last (None for a temporary drawing)."""
+    mark: the file that holds the revision this scene wrote last; None for a temporary drawing, whose elements are not
+    returned."""
     if not vault.excalidraw("status")["data"]["ready"]:
         fail("the Excalidraw plugin is not ready yet")
     exists = vault.kind(path) == "file"
@@ -940,6 +1178,8 @@ def write_drawing(els, path, force, mark):
                   app={"theme": theme(), "viewBackgroundColor": COLORS[ROLES["background"]], "gridSize": 20})
     finally:
         vault.close_drawing(path, keep=had)
+    if not mark:
+        return ids, steps, []  # a temporary drawing: nobody opens it again
     # Opening a drawing moves the bound arrows by up to .02 and a save writes it: do it now, or the first opening of
     # the user would look like a change made by hand.
     vault.excalidraw("open", {"path": path})
@@ -947,8 +1187,7 @@ def write_drawing(els, path, force, mark):
     vault.close_drawing(path, keep=had)
     have, revision = read_drawing(path, "disk")
     steps.append((":script, on disk after a reopening", differences(els, have, ids)))
-    if mark:
-        mark.write_text(revision, encoding="utf-8")
+    mark.write_text(revision, encoding="utf-8")
     return ids, steps, have
 
 
@@ -972,6 +1211,366 @@ def export(path, png, forced=None, crop=None):
     vault.export_drawing(path, str(png), source="disk", theme=forced or theme(), padding=40,
                          scale=min(3 if crop else 2, max(1, 2000 / side)), **fields)
     print(f"PNG: {png} (drawing {x1 - x0:.0f}x{y1 - y0:.0f}, from x={x0:.0f}, y={y0:.0f})")
+
+
+# ------------------------------------------------------------------ who joins whom
+SHAPES = ("rectangle", "ellipse", "diamond", "frame", "magicframe", "polygon")  # 'polygon': a closed line
+NEAR = 40  # how far a free end of an arrow may be from the thing that it points at
+ON = 8  # and from another arrow or line, that it then starts from or ends on
+
+
+def _one_line(s):
+    return " / ".join(part.strip() for part in s.strip().split("\n"))
+
+
+def _vertices(e):
+    pts = [(e["x"] + p[0], e["y"] + p[1]) for p in e.get("points") or []]
+    if e.get("angle") and pts:
+        x0, y0 = min(p[0] for p in pts), min(p[1] for p in pts)
+        x1, y1 = max(p[0] for p in pts), max(p[1] for p in pts)
+        cx, cy, c, s = (x0 + x1) / 2, (y0 + y1) / 2, math.cos(e["angle"]), math.sin(e["angle"])
+        pts = [(cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c) for x, y in pts]
+    return pts
+
+
+def _away(point, thing):
+    """Distance of a point from a thing; inside a shape, from its nearest side, so that a zone is not the target of
+    every arrow that it holds."""
+    (x, y), (x0, y0, x1, y1) = point, _bounds(thing["element"])
+    dx, dy = max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)
+    if dx or dy:
+        return math.hypot(dx, dy)
+    return min(x - x0, x1 - x, y - y0, y1 - y) if thing["type"] in SHAPES else 0
+
+
+def _from_segment(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = max(0, min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy or 1)))
+    return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
+
+
+def _gap(a, b, box):
+    """Distance between a segment and a box, by points of the segment 4 apart."""
+    n = max(1, int(math.dist(a, b) / 4))
+    x0, y0, x1, y1 = box
+    return min(math.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1))
+               for x, y in ((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n + 1)))
+
+
+def _holds(outer, inner):
+    a, b = _bounds(outer), _bounds(inner)
+    return (a[0] - 2 <= b[0] and a[1] - 2 <= b[1] and a[2] + 2 >= b[2] and a[3] + 2 >= b[3]
+            and (a[2] - a[0]) * (a[3] - a[1]) > (b[2] - b[0]) * (b[3] - b[1]))
+
+
+def _caption(thing, texts):
+    """The name of a thing that has no text on it: the text beside it or under it. Of several, the largest, which is
+    the title and not its description; then the one beside."""
+    x0, y0, x1, y1 = _bounds(thing["element"])
+    found = []
+    for t in texts:
+        a, b, c, d = _bounds(t)
+        below = 0 <= b - y1 <= 30 and a < (x0 + x1) / 2 < c
+        beside = 0 <= a - x1 <= 30 and b < y1 and d > y0
+        if below or beside:
+            found.append((-t["fontSize"], not beside, max(a - x1, b - y1), t["id"], t))
+    if found:
+        thing.update(name=_one_line(min(found, key=lambda f: f[:4])[4]["text"]), by="the text next to it")
+
+
+def structure(els):
+    """What a drawing says: its things (shapes, texts, icons, images), each with a name, and whom each arrow or line
+    joins. Returns (things, joints).
+
+    thing: id, type ('icon' for an icon), name (None without any text), by (where the name comes from, when it is not
+    written on the thing), sub, inside (id of the smallest shape that holds it), link, element.
+    joint: id, type, ends (two of: id, how 'attached' | 'near' | 'on' | None, point, head), label, beside (the short
+    free texts that lie on the arrow: a guess), sample (the text that a short stroke of a legend explains), element.
+    With one head only, the end that has it is the second.
+    """
+    live = [e for e in els if not e.get("isDeleted")]
+    by_id = {e["id"]: e for e in live}
+    labels = {e["containerId"]: e for e in live if e["type"] == "text" and e.get("containerId") in by_id}
+    alias = {label["id"]: owner for owner, label in labels.items()}  # an element -> the thing that it is part of
+    arrow_ends = [p for e in live if e["type"] == "arrow" and e.get("points")
+                  for p in (_vertices(e)[0], _vertices(e)[-1])]
+
+    heads, icons, closed = [], {}, set()  # heads: (point, name) of the symbols that this skill draws as polygons
+    figures = []  # the other closed lines
+    for e in live:
+        data = e.get("customData") or {}
+        if "icon" in data:
+            anchor = icons.setdefault((e.get("groupIds") or [e["id"]])[0], e)  # the first is as large as the icon
+            alias[e["id"]] = anchor["id"]
+            continue
+        pts = _vertices(e)
+        if e["type"] == "line" and len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1:
+            closed.add(e["id"])
+            if len(pts) in (4, 5) and max(e["width"], e["height"]) <= 40 \
+                    and any(math.dist(pts[0], p) <= 3 for p in arrow_ends):
+                hollow = e.get("backgroundColor") in ("transparent", COLORS[ROLES["background"]])
+                heads.append((pts[0], ("triangle" if len(pts) == 4 else "diamond") + ("_outline" if hollow else "")))
+            else:
+                figures.append(e)
+
+    for e in live:  # a short stroke across the end of an arrow: the bar of «stops»
+        pts = _vertices(e)
+        if e["type"] != "line" or len(pts) != 2 or not 4 <= math.dist(*pts) <= 30:
+            continue
+        middle = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
+        for arrow in (a for a in live if a["type"] == "arrow" and a.get("points")):
+            line = _vertices(arrow)
+            for tip, back in ((line[0], line[1]), (line[-1], line[-2])):
+                u = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+                v = (back[0] - tip[0], back[1] - tip[1])
+                across = abs(u[0] * v[0] + u[1] * v[1]) <= .35 * (math.hypot(*u) * math.hypot(*v) or 1)
+                if across and math.dist(middle, tip) <= 8 and e["id"] not in closed:
+                    closed.add(e["id"])
+                    heads.append((tip, "bar"))
+
+    anchors = {a["id"] for a in icons.values()}
+    shapes = [e for e in live if e["type"] in SHAPES and (e["id"] in anchors or not (e.get("customData") or {}).get("icon"))]
+    texts = [e for e in live if e["type"] == "text" and e["id"] not in alias]
+
+    def area(e):
+        return e["width"] * e["height"]
+
+    # a text grouped with a shape that holds it is what the shape says (a name with its role under it)
+    own = {}
+    for t in texts:
+        near = [s for s in shapes if s["id"] not in anchors and s["id"] not in labels
+                and set(s.get("groupIds") or []) & set(t.get("groupIds") or []) and _holds(s, t)]
+        if near:
+            shape = min(near, key=area)
+            own.setdefault(shape["id"], []).append(t)
+            alias[t["id"]] = shape["id"]
+    free = [t for t in texts if t["id"] not in alias]
+
+    # a closed line over an invisible shape of its group is how that shape looks (a pill); alone, it is a shape
+    looks, lone = {}, set()
+    for e in figures:
+        under = next((s for s in shapes if set(s.get("groupIds") or []) & set(e.get("groupIds") or [])
+                      and s.get("strokeColor") == s.get("backgroundColor") == "transparent"
+                      and all(abs(a - b) <= 2 for a, b in zip(_bounds(s), _bounds(e)))), None)
+        if under:
+            looks[under["id"]] = {k: e[k] for k in ("strokeColor", "backgroundColor", "strokeStyle") if k in e}
+        elif not e.get("groupIds"):
+            lone.add(e["id"])
+
+    things = []
+    for e in live:
+        kind = e["type"]
+        if e["id"] in lone:
+            kind = "polygon"
+        elif e["id"] in alias and alias[e["id"]] != e["id"] or kind in ("arrow", "line", "freedraw"):
+            continue
+        thing = {"id": e["id"], "type": kind, "name": None, "by": None, "sub": None, "inside": None,
+                 "link": e.get("link"), "element": {**e, **looks.get(e["id"], {})}}
+        label = labels.get(e["id"])
+        written = [_one_line(t["text"]) for t in sorted(own.get(e["id"], []), key=lambda t: t["y"])]
+        if e["id"] in anchors:
+            thing.update(type="icon", icon=e["customData"]["icon"])
+            _caption(thing, free)
+            thing["link"] = next((p.get("link") for p in live if alias.get(p["id"]) == e["id"] and p.get("link")), None)
+        elif kind == "text":
+            thing["name"] = _one_line(e["text"])
+        elif kind in ("frame", "magicframe"):
+            thing["name"] = e.get("name")
+        elif label:
+            thing["name"], thing["sub"] = _one_line(label["text"]), " / ".join(written) or None
+        elif (e.get("customData") or {}).get("name"):
+            name = _one_line(e["customData"]["name"])
+            thing["name"], thing["sub"] = name, " / ".join(w for w in written if w != name) or None
+        elif written:
+            # a stereotype alone does not name a class: take the line under it too
+            take = 2 if len(written) > 1 and re.fullmatch(r"(«.*»|<<.*>>)", written[0]) else 1
+            thing["name"], thing["sub"] = " ".join(written[:take]), " / ".join(written[take:]) or None
+        if label and not thing["link"]:
+            thing["link"] = label.get("link")
+        if not thing["link"]:
+            thing["link"] = next((t.get("link") for t in own.get(e["id"], []) if t.get("link")), None)
+        things.append(thing)
+
+    # a small labelled shape on the top left edge of a larger one is its tab, as of a UML package or a folder
+    for body in [t for t in things if t["type"] == "rectangle" and t["name"] is None]:
+        b = body["element"]
+        for tab in [t for t in things if t["type"] == "rectangle" and t["name"] and t is not body]:
+            e = tab["element"]
+            if abs(e["y"] + e["height"] - b["y"]) <= 4 and abs(e["x"] - b["x"]) <= 4 and e["width"] < .7 * b["width"] \
+                    and e["height"] < b["height"]:
+                body.update(name=tab["name"], by="its tab", sub=tab["sub"], link=body["link"] or tab["link"])
+                alias[tab["id"]] = body["id"]
+                things.remove(tab)
+                break
+
+    for z in [t for t in things if t["type"] in SHAPES]:
+        t = z["element"]
+        if z["name"] is None and max(t["width"], t["height"]) <= 100 \
+                and not any(_holds(t, o["element"]) for o in things if o is not z):
+            _caption(z, free)  # a symbol with its name under it or beside it, a swatch of a legend
+
+    by_thing = {t["id"]: t for t in things}
+    zones = [t for t in things if t["type"] in SHAPES]
+    for t in things:
+        around = [z for z in zones if z is not t and _holds(z["element"], t["element"])]
+        if around:
+            t["inside"] = min(around, key=lambda z: area(z["element"]))["id"]
+    # a zone without a text of its own is called by the first one that it holds, or else by what it holds
+    for z in sorted((z for z in zones if z["name"] is None), key=lambda z: area(z["element"])):
+        held = sorted((t for t in things if t["inside"] == z["id"] and t["name"]),
+                      key=lambda t: (t["element"]["y"], t["element"]["x"]))
+        texts_held = [t for t in held if t["type"] == "text"]
+        if texts_held:
+            z.update(name=texts_held[0]["name"], by="the first text inside it")
+        elif held:
+            z.update(name=" + ".join(t["name"] for t in held[:4]), by="what it holds")
+
+    def connects(e):
+        if not e.get("points") or e["id"] in closed or (e.get("customData") or {}).get("icon"):
+            return False
+        if e["type"] == "arrow":
+            return True
+        if e["type"] != "line":
+            return False
+        bound = e.get("startBinding") or e.get("endBinding")
+        return bool(bound) or not any(set(o.get("groupIds") or []) & set(e.get("groupIds") or [])
+                                      for o in live if o is not e)  # grouped: part of a figure
+
+    lines = [e for e in live if connects(e)]
+
+    def reach(e, key, point):
+        bound = (e.get(key) or {}).get("elementId")
+        bound = alias.get(bound, bound)
+        if bound in by_thing:
+            return bound, "attached"
+        close = sorted((_away(point, t), area(t["element"]), t["id"]) for t in things)
+        if close and close[0][0] <= ON:
+            return close[0][2], "near"
+        for other in lines:
+            pts = _vertices(other)
+            if other is not e and any(_from_segment(point, a, b) <= ON for a, b in zip(pts, pts[1:])):
+                return other["id"], "on"
+        if close and close[0][0] <= NEAR:
+            return close[0][2], "near"
+        return None, None
+
+    joints = []
+    for e in lines:
+        pts = _vertices(e)
+        ends = []
+        for key, head_key, point in (("startBinding", "startArrowhead", pts[0]),
+                                     ("endBinding", "endArrowhead", pts[-1])):
+            target, how = reach(e, key, point)
+            head = e.get(head_key) or next((name for tip, name in heads if math.dist(tip, point) <= 3), None)
+            ends.append({"id": target, "how": how, "point": point, "head": head})
+        if ends[0]["head"] and not ends[1]["head"]:
+            ends.reverse()
+        # a line that joins nothing, or a thing with itself, or has the colour of the dividers, is one of them
+        unbound = not (e.get("startBinding") or e.get("endBinding"))
+        if e["type"] == "line" and (all(end["how"] is None for end in ends)
+                                    or ends[0]["id"] and ends[0]["id"] == ends[1]["id"]
+                                    or unbound and e.get("strokeColor") == COLORS[ROLES["divider"]]):
+            continue
+        # a short level stroke in the open with a text at its right: the sample of a legend
+        sample = None
+        x0, y0, x1, y1 = _bounds(e)
+        if unbound and y1 - y0 < 2 and x1 - x0 <= 100 and None in (ends[0]["how"], ends[1]["how"]):
+            sample = next((_one_line(t["text"]) for t in free
+                           if 0 <= t["x"] - x1 <= 30 and t["y"] <= y0 <= t["y"] + t["height"]), None)
+        label, found = labels.get(e["id"]), []
+        if not sample:
+            joined = [by_thing[end["id"]]["element"] for end in ends if end["id"] in by_thing]
+            for t in free:
+                # a label is short; a text that an end holds belongs to that end
+                if t["id"] in (ends[0]["id"], ends[1]["id"]) or len(t["text"]) > 40 \
+                        or any(o["type"] in SHAPES and _holds(o, t) and max(o["width"], o["height"]) < 600
+                               for o in joined):
+                    continue
+                box = _bounds(t)
+                gap = min(_gap(a, b, box) for a, b in zip(pts, pts[1:]))
+                if gap <= 16:
+                    found.append((gap, _one_line(t["text"])))
+        joints.append({"id": e["id"], "type": e["type"], "ends": ends, "sample": sample,
+                       "beside": [text for _, text in sorted(found)[:3]],
+                       "label": _one_line(label["text"]) if label else None, "element": e})
+    return things, joints
+
+
+def described(joint, things, joints, name=None):
+    """One line that says whom an arrow or a line joins. name(thing) says how a thing is called."""
+    name = name or (lambda t: f"«{t['name']}»" if t["name"] else
+                    f"{t.get('icon') or t['type']} without text at ({t['element']['x']:.0f}, {t['element']['y']:.0f})")
+    by_thing, by_joint = {t["id"]: t for t in things}, {j["id"]: j for j in joints}
+
+    def end(e, deep):
+        if e["how"] is None:
+            return f"nothing at ({e['point'][0]:.0f}, {e['point'][1]:.0f})"
+        if e["how"] == "on":
+            other = by_joint.get(e["id"])
+            if other is None or not deep:
+                return f"another line at ({e['point'][0]:.0f}, {e['point'][1]:.0f})"
+            start, stop = other["ends"]
+            direct = [x["how"] in ("attached", "near") for x in (start, stop)]
+            if all(direct):
+                return f"the {other['type']} ({end(start, False)} to {end(stop, False)})"
+            if direct[1]:
+                return f"the {other['type']} that goes to {end(stop, False)}"
+            if direct[0]:
+                return f"the {other['type']} that comes from {end(start, False)}"
+            return f"a {other['type']} at ({e['point'][0]:.0f}, {e['point'][1]:.0f})"
+        return name(by_thing[e["id"]]) + (" (near, not attached)" if e["how"] == "near" else "")
+
+    first, last = joint["ends"]
+    sign = "<->" if first["head"] and last["head"] else "->" if last["head"] else "--"
+    line = f"{end(first, True)} {sign} {end(last, True)}"
+    if joint["sample"]:
+        line = f"sample of a legend: this stroke means «{joint['sample']}»"
+    if joint["label"]:
+        line += f", label «{joint['label']}»"
+    if joint["beside"]:
+        line += ", text beside it (guess) " + " and ".join(f"«{text}»" for text in joint["beside"])
+    element = joint["element"]
+    said = [] if joint["type"] == "arrow" else [joint["type"]]
+    said += [element["strokeStyle"]] if element.get("strokeStyle", "solid") != "solid" else []
+    colour = next((n for n, v in COLORS.items() if v == element.get("strokeColor")), element.get("strokeColor"))
+    said += [] if colour in (ROLES.get("ink"), None) else [colour]
+    for at, e in (("first end", first), ("second end", last)):
+        if e["head"] not in (None, "arrow"):
+            said.append(f"{e['head']} head at the {at}")
+    return line + (f" ({', '.join(said)})" if said else "")
+
+
+def networks(things, joints, name):
+    """Arrows and lines that start from one another (a trunk with its branches, a path that runs into another), read
+    together: one line for each such set, saying which things it goes from and to."""
+    by_joint = {j["id"]: j for j in joints}
+    group = {j["id"]: j["id"] for j in joints}
+
+    def top(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+
+    for j in joints:
+        for end in j["ends"]:
+            if end["how"] == "on" and end["id"] in by_joint:
+                group[top(j["id"])] = top(end["id"])
+    sets = {}
+    for j in joints:
+        sets.setdefault(top(j["id"]), []).append(j)
+    by_thing, out = {t["id"]: t for t in things}, []
+    for members in sets.values():
+        if len(members) < 2:
+            continue
+        ends = [end for j in members for end in j["ends"] if end["id"] in by_thing]
+        heads = list(dict.fromkeys(end["id"] for end in ends if end["head"]))
+        others = list(dict.fromkeys(end["id"] for end in ends if not end["head"] and end["id"] not in heads))
+        said = lambda ids: ", ".join(name(by_thing[i]) for i in ids)
+        if heads and others:
+            out.append((members, f"from {said(others)} to {said(heads)}"))
+        elif len(heads or others) > 1:
+            out.append((members, f"joins {said(heads or others)}"))
+    return out
 
 
 # ------------------------------------------------------------------ check
@@ -1229,7 +1828,8 @@ def icons(args):
 
     def sheet():
         for i, n in enumerate(names):
-            icon(n, i % 12 * 150, i // 12 * 130, 80, HUES[0])
+            drawn = "drawn" in catalogue().get(n, ("", ()))[1]
+            icon(n, i % 12 * 150, i // 12 * 130, 80, "@ink" if drawn else HUES[0])
             text(i % 12 * 150, i // 12 * 130 + 86, n, 16)
 
     run_scene(sheet)
@@ -1260,6 +1860,10 @@ def read(args):
     for e in els:
         if e.get("link"):
             print(f"  {e['type']} {e['id']}: {e['link']}")
+    things, joints = structure(els)
+    print("arrows:")
+    for j in joints:
+        print("  " + described(j, things, joints))
     if args.json:
         Path(args.json).write_text(json.dumps(scene, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"JSON: {args.json}")
@@ -1333,7 +1937,8 @@ def main(argv=None):
         fail(str(e))
 
 
-__all__ = ["rect", "ellipse", "diamond", "polygon", "text", "arrow", "line", "icon", "group", "link", "measure"]
+__all__ = ["rect", "ellipse", "diamond", "polygon", "text", "arrow", "line", "icon", "group", "link", "measure",
+           "new_icon", "mirror", "flip", "turned", "arc", "band"]
 
 if __name__ == "__main__":
     sys.exit(main())
