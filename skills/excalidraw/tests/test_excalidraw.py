@@ -204,6 +204,92 @@ class Protection(Case):
                 draw.write_drawing([], self.PATH, False, mark)
 
 
+class Large(Case):
+    """A drawing of more elements than the plugin takes in one `create` or in one `add`."""
+    PATH = "Notes/d.excalidraw.md"
+
+    def scene(self, files=None, old=0, refusal=None):
+        vault = self.open(files=files)
+        for i in range(301):  # the shapes first, then the arrows: they fall in different blocks
+            draw.rect(i * 200, 0, 100, 50)
+        boxes = list(draw.elements)
+        for a, b in zip(boxes, boxes[1:]):
+            draw.arrow(a, b)
+        draw.group(boxes[0], boxes[1])
+        draw.group(*draw.elements)  # more members than one `group` takes, around a smaller group
+        held, sent = [{"id": f"old{i}"} for i in range(old)], []
+
+        def script(path, request):
+            patch = request["args"]["patch"]
+            held[:] = [{**e, **patch.get(e["id"], {})} for e in held]
+
+        def add(blocks):
+            """As the plugin: a binding holds only inside one block."""
+            bound = {}
+            for block in blocks:
+                own = {k["id"] for k in block}
+                for k in block:
+                    for end in ("start", "end"):
+                        if end in k:
+                            self.assertIn(k[end]["id"], own, "Binding must reference an element in this batch")
+                            bound[k["id"], end] = k[end]["id"]
+            held[:] = json.loads(json.dumps(draw.elements))
+            for e in held:
+                for end in ("start", "end"):
+                    if e.get(end + "Binding") and (e["id"], end) not in bound:
+                        e[end + "Binding"] = None
+                e["boundElements"] = [x for x in e["boundElements"] if (x["id"], "start") in bound
+                                      or (x["id"], "end") in bound]
+
+        def plugin(command, request=None):
+            if command == "read":
+                at = request.get("offset", 0)
+                return {"data": {"elements": held[at:at + 200], "revision": "r",
+                                 "nextOffset": at + 200 if at + 200 < len(held) else None}}
+            if command not in ("create", "apply"):
+                return {"data": {"ready": True}}
+            if command == "apply" and refusal:
+                raise refusal
+            operations = request.get("operations", [{"op": "add", "elements": request.get("elements", [])}])
+            blocks = [o["elements"] for o in operations if o["op"] == "add"]
+            self.assertTrue(all(len(b) <= draw.BATCH for b in blocks))
+            ids = [k["id"] for b in blocks for k in b]
+            sent.append((command, [o["op"] for o in operations], ids))
+            self.fake.files.setdefault(request["path"], "")
+            if ids:
+                add(blocks)
+            return {"data": {"idMap": dict(zip(ids, ids))}, "revision": "r"}
+
+        vault.excalidraw, vault.excalidraw_script = plugin, script
+        self.held = held
+        return sent
+
+    def whole(self):
+        """Every field of the scene is in the drawing, the bindings across blocks too."""
+        same = {e["id"]: e["id"] for e in draw.elements}
+        self.assertEqual(draw.differences(draw.elements, self.held, same), [])
+
+    def test_a_new_one_is_created_empty_and_filled_by_one_request(self):
+        sent = self.scene()
+        draw.write_drawing(draw.elements, self.PATH, False, None)
+        everything = [e["id"] for e in draw.elements]
+        self.assertEqual(sent, [("create", ["add"], []), ("apply", ["add", "add"], everything)])
+        self.whole()
+
+    def test_an_existing_one_is_replaced_by_one_request(self):
+        sent = self.scene(files={self.PATH: "d"}, old=600)
+        draw.write_drawing(draw.elements, self.PATH, True, None)
+        everything = [e["id"] for e in draw.elements]
+        self.assertEqual(sent, [("apply", ["delete", "delete", "add", "add"], everything)])
+        self.whole()
+
+    def test_a_new_one_that_the_plugin_refuses_leaves_no_file(self):
+        self.scene(refusal=CoreError("too large"))
+        with self.assertRaisesRegex(CoreError, "too large"):
+            draw.write_drawing(draw.elements, self.PATH, False, None)
+        self.assertNotIn(self.PATH, self.fake.files)
+
+
 class Outputs(Case):
     def test_only_visible_drawings_of_the_vault(self):
         self.open()

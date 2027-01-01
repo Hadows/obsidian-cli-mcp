@@ -85,6 +85,8 @@ The scene is a short Python file, so that loops and computed positions do the re
   gone, is refused without `--force`. The `different after <step>` lines list what each step of the plugin left unlike
   the scene: text measures off by about a pixel after the last step are normal, any other field left there is to be
   reported.
+- A drawing is not limited to the 500 elements that the plugin takes at a time: the script splits them. One request to
+  the plugin still holds 2 MB at most, some thousands of elements.
 - `... render <file.excalidraw.md> --png <out.png>`: any drawing in a visible folder. `--crop x,y,w,h` enlarges a
   part, in drawing coordinates.
 - The theme of the drawing and of the PNG is the setting `theme` (`auto`: the one Obsidian shows now). `--light` or

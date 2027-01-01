@@ -1,6 +1,6 @@
 [project]
 name = "obsidian-cli-mcp"
-version = "0.4.1"
+version = "0.4.2"
 description = "MCP server that works on an Obsidian vault through the official Obsidian command line"
 license = "MIT"
 requires-python = ">=3.11"

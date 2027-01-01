@@ -1121,6 +1121,23 @@ def _same(a, b, tol=.05):
     return a == b
 
 
+BATCH = 500  # the most that the plugin takes: elements in a `create` or in each `add`, ids in a `delete` or a `group`
+
+
+def blocks(shapes):
+    """The skeletons in blocks that one `add` takes. The plugin binds an arrow only to a shape of its own block: a
+    binding across blocks is taken out here, and the script sets it afterwards. Returns the blocks and the ids of the
+    shapes that lost an arrow."""
+    found, loose = [shapes[i:i + BATCH] for i in range(0, len(shapes) or 1, BATCH)], set()
+    for block in found:
+        own = {k["id"] for k in block}
+        for k in block:
+            for end in ("start", "end"):
+                if end in k and k[end]["id"] not in own:
+                    loose.add(k.pop(end)["id"])
+    return found, loose
+
+
 def write_drawing(els, path, force, mark):
     """Creates the drawing, or replaces what it holds. Returns ids, differences that each step left, elements.
     mark: the file that holds the revision this scene wrote last; None for a temporary drawing, whose elements are not
@@ -1137,28 +1154,43 @@ def write_drawing(els, path, force, mark):
             fail(f"{path} exists and is not the last output of this scene: --force replaces it, "
                  "with the changes the user made by hand")
     steps, shapes = [], skeletons(els)
+    parts, loose = blocks(shapes)
+    adds = [{"op": "add", "elements": part} for part in parts]  # all in one :apply request
+    created = not exists and len(adds) == 1  # a new drawing that one `create` can hold
     try:
-        if exists:
-            vault.excalidraw("open", {"path": path})
-            old, revision = read_drawing(path, "live")
-            ops = [{"op": "delete", "ids": [e["id"] for e in old[i:i + 500]]} for i in range(0, len(old), 500)]
-            r = vault.excalidraw("apply", {"requestId": request_id(), "path": path, "expectedRevision": revision,
-                                           "operations": ops + [{"op": "add", "elements": shapes}]})
-        else:
+        if created:
             vault.make_parents(path)
             r = vault.excalidraw("create", {"requestId": request_id(), "path": path, "elements": shapes})
             vault.excalidraw("open", {"path": path})
+        else:
+            if not exists:  # empty: a `create` takes one block only
+                vault.make_parents(path)
+                vault.excalidraw("create", {"requestId": request_id(), "path": path})
+            try:
+                vault.excalidraw("open", {"path": path})
+                old, revision = read_drawing(path, "live")
+                ops = [{"op": "delete", "ids": [e["id"] for e in old[i:i + BATCH]]}
+                       for i in range(0, len(old), BATCH)]
+                r = vault.excalidraw("apply", {"requestId": request_id(), "path": path, "expectedRevision": revision,
+                                               "operations": ops + adds})
+            except BaseException:
+                if not exists:  # a failed build leaves no empty drawing behind
+                    vault.close_drawing(path, keep=had)
+                    vault.trash(path)
+                raise
         ids = dict(r["data"]["idMap"])
         have, revision = read_drawing(path, "live")
         ids |= _label_ids(els, have, ids)
-        steps.append((":apply (add)" if exists else ":create", differences(els, have, ids)))
+        steps.append((":create" if created else ":apply (add)", differences(els, have, ids)))
         # colours of the labels and groups: operations of :apply, at most 100 for each request
         looks = {}  # :create gives a label the colour of its shape and roughness 1
         for e, f, _, _ in steps[-1][1]:
             if e["type"] == "text" and f in ("strokeColor", "roughness"):
                 looks.setdefault(ids[e["id"]], {})[f] = e[f]
         inks = [{"op": "update", "id": i, "set": look} for i, look in looks.items()]
-        sets = [{"op": "group", "ids": [ids[i] for i in members]} for _, members in group_order(els)]
+        groups = group_order(els)
+        large = any(len(members) > BATCH for _, members in groups)  # `group` takes no more: the script writes them all
+        sets = [] if large else [{"op": "group", "ids": [ids[i] for i in members]} for _, members in groups]
         ops = inks + sets
         for i in range(0, len(ops), 100):
             revision = vault.excalidraw("apply", {"requestId": request_id(), "path": path, "expectedRevision": revision,
@@ -1168,6 +1200,10 @@ def write_drawing(els, path, force, mark):
         # the rest, with the script
         patch, wanted = {}, {e["id"]: e for e in els}
         for e, f, a, b in steps[-1][1]:
+            if f == "boundElements" and e["id"] in loose:
+                patch.setdefault(ids[e["id"]], {})[f] = [dict(x, id=ids[x["id"]]) for x in wanted[e["id"]][f]]
+            if f == "groupIds" and large:
+                patch.setdefault(ids[e["id"]], {})[f] = wanted[e["id"]][f]
             if f in ("element", "order", "groupIds", "boundElements"):
                 continue
             if e["type"] == "text" and f in ("x", "y", "width", "height"):
